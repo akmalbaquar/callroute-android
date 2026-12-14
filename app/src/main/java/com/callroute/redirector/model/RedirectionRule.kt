@@ -28,7 +28,7 @@ data class RedirectionRule(
     val action: RuleAction,
     val replacement: String,
     val stripMatchedPrefix: Boolean,
-    val confirmMode: ConfirmMode,
+    val confirmMode: ConfirmMode = ConfirmMode.NEVER,
     val notes: String = ""
 )
 

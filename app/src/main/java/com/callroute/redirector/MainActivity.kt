@@ -1,49 +1,65 @@
 package com.callroute.redirector
 
-import android.app.AlertDialog
-import android.app.role.RoleManager
-import android.content.Context
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
-import android.widget.ArrayAdapter
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import com.callroute.redirector.compat.DeviceCompatibility
 import com.callroute.redirector.data.RuleStore
 import com.callroute.redirector.domain.RedirectionDecision
 import com.callroute.redirector.domain.RuleEngine
-import com.callroute.redirector.model.ConfirmMode
-import com.callroute.redirector.model.MatchType
-import com.callroute.redirector.model.RedirectionRule
-import com.callroute.redirector.model.RuleAction
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.UUID
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var store: RuleStore
-    private lateinit var roleStatusText: TextView
-    private lateinit var requestRoleButton: Button
-    private lateinit var rulesContainer: LinearLayout
+    private lateinit var defaultStatusHeadline: TextView
+    private lateinit var defaultStatusDetail: TextView
+    private lateinit var setDefaultButton: Button
+    private lateinit var openDefaultAppsButton: Button
+    private lateinit var deviceSummaryText: TextView
+    private lateinit var oemAdvisoryText: TextView
+    private lateinit var autoToggleSwitch: Switch
+    private lateinit var targetNumberInput: EditText
+    private lateinit var advancedRulesCheckbox: CheckBox
     private lateinit var logsContainer: LinearLayout
     private lateinit var testResultText: TextView
 
     private val roleLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) {
-        refreshRoleStatus()
+    ) { result ->
+        refreshCompatibilityAndRole()
+        val report = DeviceCompatibility.inspect(this)
+        if (report.isDefaultCallRedirector) {
+            Toast.makeText(
+                this,
+                "CallRoute Redirector is now your default call redirector.",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else if (result.resultCode == Activity.RESULT_CANCELED) {
+            Toast.makeText(
+                this,
+                "Role approval was cancelled. Grant it once to enable automatic redirection.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +81,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(32))
+            setPadding(dp(20), dp(24), dp(20), dp(36))
         }
 
         val title = TextView(this).apply {
@@ -76,31 +92,146 @@ class MainActivity : AppCompatActivity() {
         root.addView(title)
 
         val subtitle = TextView(this).apply {
-            text = "Android CallRedirectionService (API 29+)"
+            text = "Native CallRedirectionService · Keeps system Phone app · confirmFirst = false"
             textSize = 13f
             setPadding(0, dp(4), 0, dp(16))
         }
         root.addView(subtitle)
 
-        // Role status section
-        roleStatusText = TextView(this).apply {
-            textSize = 14f
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        root.addView(roleStatusText)
-
-        requestRoleButton = Button(this).apply {
-            text = "Set as Default Call Redirection App"
-            setOnClickListener { requestCallRedirectionRole() }
-        }
-        root.addView(requestRoleButton)
-
-        // Dry-run tester section
-        val testerHeading = TextView(this).apply {
-            text = "Test a Dialed Number"
+        // 1. Default Call Redirector Status & One-Time Native Role Approval
+        defaultStatusHeadline = TextView(this).apply {
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
-            setPadding(0, dp(24), 0, dp(8))
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        root.addView(defaultStatusHeadline)
+
+        defaultStatusDetail = TextView(this).apply {
+            textSize = 13f
+            setPadding(0, 0, 0, dp(10))
+        }
+        root.addView(defaultStatusDetail)
+
+        setDefaultButton = Button(this).apply {
+            text = "Set as Default Call Redirector"
+            setOnClickListener { launchNativeRoleApproval() }
+        }
+        root.addView(setDefaultButton)
+
+        openDefaultAppsButton = Button(this).apply {
+            text = "Open Android Default Apps Settings"
+            visibility = View.GONE
+            setOnClickListener { openDefaultAppsFallback() }
+        }
+        root.addView(openDefaultAppsButton)
+
+        // 2. Device & Manufacturer Compatibility Diagnostics
+        val compatHeading = TextView(this).apply {
+            text = "Device & OS Compatibility"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(20), 0, dp(4))
+        }
+        root.addView(compatHeading)
+
+        deviceSummaryText = TextView(this).apply {
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(0, 0, 0, dp(6))
+        }
+        root.addView(deviceSummaryText)
+
+        oemAdvisoryText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.parseColor("#B45309"))
+            visibility = View.GONE
+            setPadding(0, 0, 0, dp(8))
+        }
+        root.addView(oemAdvisoryText)
+
+        // 3. Automatic Redirection ON/OFF Toggle & Test Number Configuration
+        val configHeading = TextView(this).apply {
+            text = "Automatic Redirection"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(20), 0, dp(8))
+        }
+        root.addView(configHeading)
+
+        autoToggleSwitch = Switch(this).apply {
+            text = "Enable automatic redirection (confirmFirst = false)"
+            textSize = 15f
+            isChecked = store.isAutoRedirectEnabled()
+            setPadding(0, dp(6), 0, dp(12))
+            setOnCheckedChangeListener { _, isChecked ->
+                store.setAutoRedirectEnabled(isChecked)
+                val status = if (isChecked) "ON" else "OFF"
+                Toast.makeText(this@MainActivity, "Automatic redirection: $status", Toast.LENGTH_SHORT).show()
+            }
+        }
+        root.addView(autoToggleSwitch)
+
+        val targetLabel = TextView(this).apply {
+            text = "Configured test phone number (persisted across restarts)"
+            textSize = 13f
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        root.addView(targetLabel)
+
+        val targetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        targetNumberInput = EditText(this).apply {
+            hint = "+18005550199"
+            inputType = InputType.TYPE_CLASS_PHONE
+            setText(store.getAutoRedirectNumber())
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val saveTargetButton = Button(this).apply {
+            text = "Save"
+            setOnClickListener {
+                val value = RuleEngine.normalize(targetNumberInput.text.toString())
+                if (value.isEmpty()) {
+                    Toast.makeText(this@MainActivity, "Enter a phone number first.", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                if (RuleEngine.isEmergency(value)) {
+                    Toast.makeText(this@MainActivity, "Emergency numbers cannot be used as a redirect target.", Toast.LENGTH_LONG).show()
+                    return@setOnClickListener
+                }
+                store.setAutoRedirectNumber(value)
+                targetNumberInput.setText(value)
+                Toast.makeText(this@MainActivity, "Saved redirect target: $value", Toast.LENGTH_SHORT).show()
+            }
+        }
+        targetRow.addView(targetNumberInput)
+        targetRow.addView(saveTargetButton)
+        root.addView(targetRow)
+
+        advancedRulesCheckbox = CheckBox(this).apply {
+            text = "Evaluate custom pattern rules before default target"
+            isChecked = store.isUseAdvancedRulesFirst()
+            setPadding(0, dp(8), 0, dp(8))
+            setOnCheckedChangeListener { _, isChecked ->
+                store.setUseAdvancedRulesFirst(isChecked)
+            }
+        }
+        root.addView(advancedRulesCheckbox)
+
+        val safetyNote = TextView(this).apply {
+            text = "Safety: Original SIM/PhoneAccount is preserved. Emergency numbers and recursive target calls always pass unmodified. Your system Phone app remains unchanged."
+            textSize = 12f
+            setPadding(0, dp(4), 0, dp(12))
+        }
+        root.addView(safetyNote)
+
+        // 4. Dry-run tester
+        val testerHeading = TextView(this).apply {
+            text = "Dry-Run Number Test"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(16), 0, dp(8))
         }
         root.addView(testerHeading)
 
@@ -109,7 +240,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
         val testInput = EditText(this).apply {
-            hint = "e.g. 00442079460123 or *611"
+            hint = "Enter any number (e.g. +14155550100 or 911)"
             inputType = InputType.TYPE_CLASS_PHONE
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
@@ -119,17 +250,18 @@ class MainActivity : AppCompatActivity() {
                 val input = testInput.text.toString()
                 val decision = RuleEngine.evaluate(
                     dialedNumber = input,
-                    rules = store.loadRules(),
-                    allowInteractiveResponse = true,
-                    bypassEmergencyNumbers = true
+                    autoRedirectEnabled = store.isAutoRedirectEnabled(),
+                    autoRedirectNumber = store.getAutoRedirectNumber(),
+                    useAdvancedRulesFirst = store.isUseAdvancedRulesFirst(),
+                    rules = store.loadRules()
                 )
                 testResultText.text = when (decision) {
                     is RedirectionDecision.Redirect ->
-                        "redirectCall -> ${decision.targetNumber} (confirmFirst=${decision.confirmFirst}) via ${decision.ruleName}"
+                        "redirectCall(tel:${decision.targetNumber}, initialPhoneAccount, confirmFirst = false) [${decision.ruleName}]"
                     is RedirectionDecision.Cancel ->
-                        "cancelCall() via ${decision.ruleName}"
+                        "cancelCall() [${decision.ruleName}]"
                     is RedirectionDecision.Unmodified ->
-                        "placeCallUnmodified() (${decision.ruleName ?: "No rule matched"})"
+                        "placeCallUnmodified() [${decision.ruleName ?: "Default"}]"
                 }
             }
         }
@@ -138,46 +270,21 @@ class MainActivity : AppCompatActivity() {
         root.addView(testRow)
 
         testResultText = TextView(this).apply {
-            text = "Enter a number above to preview CallRedirectionService routing."
-            textSize = 13f
+            text = "Enter a number above to verify routing before placing a live call."
+            textSize = 12f
             typeface = Typeface.MONOSPACE
             setPadding(0, dp(8), 0, dp(16))
         }
         root.addView(testResultText)
 
-        // Rules section
-        val rulesHeaderRow = LinearLayout(this).apply {
+        // 5. Recent Telecom events
+        val logsHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, dp(12), 0, dp(8))
         }
-        val rulesHeading = TextView(this).apply {
-            text = "Redirection Rules"
-            textSize = 16f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val addRuleButton = Button(this).apply {
-            text = "Add Rule"
-            setOnClickListener { showAddRuleDialog() }
-        }
-        rulesHeaderRow.addView(rulesHeading)
-        rulesHeaderRow.addView(addRuleButton)
-        root.addView(rulesHeaderRow)
-
-        rulesContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-        }
-        root.addView(rulesContainer)
-
-        // Recent call logs section
-        val logsHeaderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(24), 0, dp(8))
-        }
         val logsHeading = TextView(this).apply {
-            text = "Recent Telecom Events"
+            text = "Recent Redirection Log"
             textSize = 16f
             setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
@@ -203,166 +310,77 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAll() {
-        refreshRoleStatus()
-        refreshRules()
+        refreshCompatibilityAndRole()
+        autoToggleSwitch.isChecked = store.isAutoRedirectEnabled()
+        targetNumberInput.setText(store.getAutoRedirectNumber())
+        advancedRulesCheckbox.isChecked = store.isUseAdvancedRulesFirst()
         refreshLogs()
     }
 
-    private fun refreshRoleStatus() {
-        val roleManager = getSystemService(Context.ROLE_SERVICE) as RoleManager
-        val available = roleManager.isRoleAvailable(RoleManager.ROLE_CALL_REDIRECTION)
-        val held = roleManager.isRoleHeld(RoleManager.ROLE_CALL_REDIRECTION)
+    private fun refreshCompatibilityAndRole() {
+        val report = DeviceCompatibility.inspect(this)
 
-        roleStatusText.text = when {
-            !available -> "Status: ROLE_CALL_REDIRECTION is not available on this device."
-            held -> "Status: Active — this app holds ROLE_CALL_REDIRECTION."
-            else -> "Status: Inactive — grant ROLE_CALL_REDIRECTION so Android binds this service."
-        }
-        requestRoleButton.isEnabled = available && !held
-    }
+        defaultStatusHeadline.text = report.statusHeadline
+        defaultStatusHeadline.setTextColor(
+            when {
+                !report.isSupported -> Color.parseColor("#B91C1C")
+                report.isDefaultCallRedirector -> Color.parseColor("#15803D")
+                else -> Color.parseColor("#B45309")
+            }
+        )
+        defaultStatusDetail.text = report.statusDetail
+        deviceSummaryText.text = report.deviceSummary
 
-    private fun requestCallRedirectionRole() {
-        val roleManager = getSystemService(Context.ROLE_SERVICE) as RoleManager
-        if (roleManager.isRoleAvailable(RoleManager.ROLE_CALL_REDIRECTION)) {
-            val intent = roleManager.createRequestRoleIntent(RoleManager.ROLE_CALL_REDIRECTION)
-            roleLauncher.launch(intent)
+        if (report.manufacturerAdvisory != null) {
+            oemAdvisoryText.text = report.manufacturerAdvisory
+            oemAdvisoryText.visibility = View.VISIBLE
         } else {
-            Toast.makeText(this, "Call Redirection role unavailable on this device.", Toast.LENGTH_LONG).show()
+            oemAdvisoryText.visibility = View.GONE
         }
+
+        setDefaultButton.isEnabled = report.isSupported && !report.isDefaultCallRedirector
+        setDefaultButton.text = if (report.isDefaultCallRedirector) {
+            "Default Call Redirector Active"
+        } else {
+            "Set as Default Call Redirector"
+        }
+
+        val showFallback = !report.isDefaultCallRedirector && (
+            (report.isSupported && !report.canOpenNativeRoleDialog) ||
+            report.manufacturerAdvisory != null
+        )
+        openDefaultAppsButton.visibility = if (showFallback) View.VISIBLE else View.GONE
     }
 
-    private fun refreshRules() {
-        val density = resources.displayMetrics.density
-        fun dp(value: Int): Int = (value * density).toInt()
-
-        rulesContainer.removeAllViews()
-        val rules = store.loadRules()
-
-        if (rules.isEmpty()) {
-            rulesContainer.addView(
-                TextView(this).apply {
-                    text = "No rules configured. All outgoing calls will place unmodified."
-                    setPadding(0, dp(8), 0, dp(8))
-                }
-            )
+    private fun launchNativeRoleApproval() {
+        val report = DeviceCompatibility.inspect(this)
+        if (!report.isSupported) {
+            Toast.makeText(this, report.statusDetail, Toast.LENGTH_LONG).show()
             return
         }
 
-        rules.forEachIndexed { index, rule ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, dp(10))
+        val roleIntent = DeviceCompatibility.createRoleIntent(this)
+        if (roleIntent != null && report.canOpenNativeRoleDialog) {
+            runCatching {
+                roleLauncher.launch(roleIntent)
+            }.onFailure {
+                openDefaultAppsFallback()
             }
-
-            val details = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
-            details.addView(
-                TextView(this).apply {
-                    text = rule.name
-                    textSize = 14f
-                    setTypeface(null, Typeface.BOLD)
-                }
-            )
-            val summary = when (rule.action) {
-                RuleAction.REDIRECT -> "${rule.matchType.name} '${rule.pattern}' -> ${rule.replacement}"
-                RuleAction.CANCEL -> "${rule.matchType.name} '${rule.pattern}' -> cancelCall()"
-                RuleAction.UNMODIFIED -> "${rule.matchType.name} '${rule.pattern}' -> placeCallUnmodified()"
-            }
-            details.addView(
-                TextView(this).apply {
-                    text = summary
-                    textSize = 12f
-                    typeface = Typeface.MONOSPACE
-                }
-            )
-
-            val toggle = Switch(this).apply {
-                isChecked = rule.enabled
-                setOnCheckedChangeListener { _, isChecked ->
-                    val updated = store.loadRules().toMutableList()
-                    updated[index] = updated[index].copy(enabled = isChecked)
-                    store.saveRules(updated)
-                }
-            }
-
-            row.addView(details)
-            row.addView(toggle)
-            row.setOnLongClickListener {
-                AlertDialog.Builder(this)
-                    .setTitle("Delete rule?")
-                    .setMessage("Remove '${rule.name}' from redirection rules?")
-                    .setPositiveButton("Delete") { _, _ ->
-                        val updated = store.loadRules().filterNot { it.id == rule.id }
-                        store.saveRules(updated)
-                        refreshRules()
-                    }
-                    .setNegativeButton("Cancel", null)
-                    .show()
-                true
-            }
-            rulesContainer.addView(row)
+        } else {
+            openDefaultAppsFallback()
         }
     }
 
-    private fun showAddRuleDialog() {
-        val density = resources.displayMetrics.density
-        fun dp(value: Int): Int = (value * density).toInt()
-
-        val form = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
+    private fun openDefaultAppsFallback() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+        }.onFailure {
+            Toast.makeText(
+                this,
+                "Open Android Settings > Apps > Default apps > Call redirecting app.",
+                Toast.LENGTH_LONG
+            ).show()
         }
-
-        val nameInput = EditText(this).apply { hint = "Rule name (e.g. UK Gateway)" }
-        val matchSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                MatchType.values().map { it.name }
-            )
-        }
-        val patternInput = EditText(this).apply { hint = "Pattern (e.g. 0044 or *611)" }
-        val actionSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                RuleAction.values().map { it.name }
-            )
-        }
-        val targetInput = EditText(this).apply { hint = "Replacement number or prefix" }
-        val stripPrefix = CheckBox(this).apply { text = "Strip matched prefix before prepending" }
-
-        form.addView(nameInput)
-        form.addView(matchSpinner)
-        form.addView(patternInput)
-        form.addView(actionSpinner)
-        form.addView(targetInput)
-        form.addView(stripPrefix)
-
-        AlertDialog.Builder(this)
-            .setTitle("Add Redirection Rule")
-            .setView(form)
-            .setPositiveButton("Save") { _, _ ->
-                val newRule = RedirectionRule(
-                    id = UUID.randomUUID().toString(),
-                    name = nameInput.text.toString().ifBlank { "Custom Rule" },
-                    enabled = true,
-                    matchType = MatchType.valueOf(matchSpinner.selectedItem.toString()),
-                    pattern = patternInput.text.toString().trim(),
-                    action = RuleAction.valueOf(actionSpinner.selectedItem.toString()),
-                    replacement = targetInput.text.toString().trim(),
-                    stripMatchedPrefix = stripPrefix.isChecked,
-                    confirmMode = ConfirmMode.INTERACTIVE
-                )
-                val updated = store.loadRules() + newRule
-                store.saveRules(updated)
-                refreshRules()
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
     }
 
     private fun refreshLogs() {
@@ -374,7 +392,7 @@ class MainActivity : AppCompatActivity() {
         if (logs.isEmpty()) {
             logsContainer.addView(
                 TextView(this).apply {
-                    text = "No calls intercepted yet. Place a call from the default Phone app after granting the role."
+                    text = "No calls intercepted yet. Place a call from your normal Phone app after granting the role."
                     textSize = 13f
                     setPadding(0, dp(8), 0, dp(8))
                 }

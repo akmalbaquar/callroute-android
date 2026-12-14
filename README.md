@@ -1,12 +1,15 @@
 # CallRoute Redirector
 
-Android `CallRedirectionService` implementation based on the official Android Telecom guide:
-https://developer.android.com/develop/connectivity/telecom/dialer-app/redirect-a-call
+Android `CallRedirectionService` app configured for **automatic silent call redirection** (`confirmFirst = false`) without replacing the default Phone/Dialer app.
 
 - **Package**: `com.callroute.redirector`
-- **Min SDK**: API 29 (Android 10+)
-- **Target SDK**: API 35
-- **Emergency Number Bypass**: Enabled
+- **Min SDK / Target SDK**: API 29 (Android 10) – API 35
+- **Default Redirect Target**: `+18005550199`
+- **Automatic Redirection Default**: ON
+- **Confirmation Popup**: Suppressed (`confirmFirst = false`)
+- **SIM / PhoneAccount**: Preserved via `initialPhoneAccount`
+- **Safety Guards**: Emergency calls (`TelephonyManager.isEmergencyNumber` + fallback) and recursive loop targets always call `placeCallUnmodified()`
+- **Persistence**: ON/OFF toggle and target number saved in `SharedPreferences` across device restarts (no root or ADB required)
 
 ## Option 1: Build APK in the Cloud (No Android Studio Required)
 
@@ -20,13 +23,11 @@ https://developer.android.com/develop/connectivity/telecom/dialer-app/redirect-a
 1. Open this extracted folder in **Android Studio** (Ladybug or newer).
 2. Wait for Gradle sync to finish.
 3. Select **Build > Build Bundle(s) / APK(s) > Build APK(s)**.
-4. Grab the output APK at `app/build/outputs/apk/debug/app-debug.apk`, or install via ADB:
-   ```bash
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
+4. Grab the output APK at `app/build/outputs/apk/debug/app-debug.apk`.
 
-## Activating Call Redirection on Your Android Device
+## Activating on Your Android 10–15 Device
 
-1. Install and launch **CallRoute Redirector**.
-2. Tap **Set as Default Call Redirection App** and confirm the system `RoleManager.ROLE_CALL_REDIRECTION` prompt.
-3. Place a call from the stock Phone app — Telecom will bind `CallRouteRedirectionService.onPlaceCall()` automatically.
+1. Install and launch **CallRoute Redirector** (no root or ADB needed).
+2. Tap **Set as Default Call Redirector** once and approve Android's native `RoleManager.ROLE_CALL_REDIRECTION` dialog.
+3. Confirm the status reads **Default Call Redirector: YES (Active)** and review any manufacturer compatibility notices shown in the app.
+4. Place a call from your existing system Phone app — eligible outgoing calls redirect automatically to your configured test number (`confirmFirst = false`) while preserving SIM selection and excluding emergency calls.

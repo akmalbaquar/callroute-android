@@ -1,6 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!--
+        Telephony is declared optional so tablets or restricted devices can install
+        and display a clear OS/device compatibility notice without crashing.
+        No CALL_PHONE, READ_PHONE_STATE, root, or ADB permissions are required.
+    -->
+    <uses-feature
+        android:name="android.hardware.telephony"
+        android:required="false" />
+
     <application
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
@@ -20,8 +29,9 @@
 
         <!--
             Official Android CallRedirectionService registration.
-            Requires BIND_CALL_REDIRECTION_SERVICE permission and exported="true"
-            so the Telecom system framework can bind when outgoing calls are placed.
+            Keeps the existing system Phone app for making and receiving calls.
+            Requires BIND_CALL_REDIRECTION_SERVICE and exported="true" so Telecom
+            can bind automatically once ROLE_CALL_REDIRECTION is granted.
         -->
         <service
             android:name=".service.CallRouteRedirectionService"
